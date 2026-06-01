@@ -172,6 +172,17 @@ fun FingerFingerApp() {
         label = "winnerSweep"
     )
     
+    // Sync pulse for haptics
+    val syncPulse = remember { Animatable(0f) }
+    fun triggerSyncPulse(type: HapticFeedbackType = HapticFeedbackType.LongPress) {
+        haptic.performHapticFeedback(type)
+        // Launch animation in scope so it doesn't block the sequence timing
+        scope.launch {
+            syncPulse.snapTo(1f)
+            syncPulse.animateTo(0f, animationSpec = tween(400))
+        }
+    }
+
     val vibrantColors = listOf(
         Color(0xFFFF3D00), Color(0xFF00E676), Color(0xFF2979FF),
         Color(0xFFFFEA00), Color(0xFFD500F9), Color(0xFF00E5FF), Color(0xFFFF1744),
@@ -227,7 +238,29 @@ fun FingerFingerApp() {
         if (fingers.size > 1) {
             countdown = 3
             while (countdown > 0) {
-                delay(1000)
+                // Haptic Heartbeat + Visual Sync
+                val remainingDelay = when (countdown) {
+                    3 -> {
+                        triggerSyncPulse()
+                        1000L
+                    }
+                    2 -> {
+                        triggerSyncPulse()
+                        delay(150)
+                        triggerSyncPulse()
+                        850L
+                    }
+                    1 -> {
+                        repeat(3) {
+                            triggerSyncPulse()
+                            delay(100)
+                        }
+                        700L
+                    }
+                    else -> 1000L
+                }
+                
+                delay(remainingDelay)
                 countdown--
                 if (fingers.size <= 1) {
                     countdown = 0
@@ -240,21 +273,41 @@ fun FingerFingerApp() {
             
             when (mode) {
                 Mode.PICK_WINNER -> {
+                    val winnerId = ids.random()
                     val highlightSequence = mutableListOf<PointerId>()
-                    highlightSequence.addAll(ids.shuffled())
-                    repeat(10) { highlightSequence.add(ids.random()) }
+                    // Scale spin count with finger count for consistent tension
+                    val spinCount = (ids.size * 3).coerceAtLeast(18)
+                    
+                    repeat(spinCount - 1) {
+                        val lastId = highlightSequence.lastOrNull()
+                        var nextId = ids.random()
+                        while (nextId == lastId && ids.size > 1) {
+                            nextId = ids.random()
+                        }
+                        highlightSequence.add(nextId)
+                    }
+                    
+                    // Ensure we don't accidentally "pre-land" on the winner too early 
+                    // and then add the winner as the absolute final step.
+                    if (ids.size > 1 && highlightSequence.last() == winnerId) {
+                        highlightSequence[highlightSequence.size - 1] = ids.filter { it != winnerId }.random()
+                    }
+                    highlightSequence.add(winnerId)
                     
                     val totalSteps = highlightSequence.size
                     highlightSequence.forEachIndexed { index, randomId ->
                         ids.forEach { id ->
                             fingers[id] = fingers[id]!!.copy(isHighlighted = id == randomId)
                         }
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val delayTime = 50L + (index * index * 400L / (totalSteps * totalSteps))
+                        triggerSyncPulse(HapticFeedbackType.TextHandleMove)
+                        
+                        // Cubic curve (index^3) keeps it fast longer, then slows down dramatically
+                        val progress = index.toFloat() / (totalSteps - 1)
+                        val delayTime = 60L + (progress * progress * progress * 800L).toLong()
                         delay(delayTime)
                     }
                     
-                    val winnerId = ids.random()
+                    // Set final winner state
                     ids.forEach { id ->
                         fingers[id] = fingers[id]!!.copy(
                             color = if (id == winnerId) Color.Green else Color.DarkGray,
@@ -265,6 +318,7 @@ fun FingerFingerApp() {
                     }
                     val winner = fingers[winnerId]!!
                     triggerExplosion(winner.position, Color.Green, size = 10f, coroutineScope = scope)
+                    // Triple "Jackpot" vibration
                     scope.launch {
                         repeat(3) {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -431,6 +485,10 @@ fun FingerFingerApp() {
                         val basePosY = (r * size.height / rows + bgTime * 20f) % size.height
                         var drawPos = Offset(basePosX, basePosY)
                         
+                        var closestFingerColor = Color.LightGray
+                        var minDistanceForColor = 300.dp.toPx()
+                        var closestDist = Float.MAX_VALUE
+
                         fingers.values.forEach { finger ->
                             val dx = drawPos.x - finger.position.x
                             val dy = drawPos.y - finger.position.y
@@ -441,13 +499,25 @@ fun FingerFingerApp() {
                                 val force = (1f - dist / minDist) * 40.dp.toPx()
                                 drawPos += Offset(dx / dist * force, dy / dist * force)
                             }
+                            
+                            val dist = sqrt(distSq)
+                            if (dist < minDistanceForColor && dist < closestDist) {
+                                closestDist = dist
+                                val colorMixFactor = 1f - (dist / minDistanceForColor)
+                                closestFingerColor = Color(
+                                    lerp(Color.LightGray.red, finger.color.red, colorMixFactor),
+                                    lerp(Color.LightGray.green, finger.color.green, colorMixFactor),
+                                    lerp(Color.LightGray.blue, finger.color.blue, colorMixFactor),
+                                    lerp(0.45f, 0.8f, colorMixFactor)
+                                )
+                            }
                         }
                         
                         drawCircle(
-                            color = Color.LightGray,
+                            color = closestFingerColor,
                             radius = 3.5f,
                             center = drawPos,
-                            alpha = if (resultReady) resetPulse + 0.1f else 0.45f
+                            alpha = if (resultReady) resetPulse + 0.1f else closestFingerColor.alpha
                         )
                     }
                 }
@@ -455,7 +525,7 @@ fun FingerFingerApp() {
                 val baseRadius = animatedRadius
                 val glowRadius = baseRadius + 100.dp
 
-                // --- REVEAL EFFECTS ---
+                // --- REVEAL EFFECTS (Subtle Glow Explosion) ---
                 if (explosionAlpha.value > 0f) {
                     val p = 1f - explosionAlpha.value
                     val currentExplosionRadius = (120.dp.toPx() * explosionScale.value).coerceAtLeast(1f)
@@ -490,6 +560,9 @@ fun FingerFingerApp() {
                     val currentGlowRadius = (glowRadius.toPx() * scale).coerceAtLeast(1f)
                     val circleEdgeStop = (baseRadius.toPx() * scale) / currentGlowRadius
                     
+                    // Added Sync Pulse to Glow
+                    val pulseScale = 1f + (syncPulse.value * 0.4f)
+                    
                     drawCircle(
                         brush = Brush.radialGradient(
                             0.0f to displayColor.copy(alpha = 0.0f),
@@ -497,10 +570,10 @@ fun FingerFingerApp() {
                             circleEdgeStop to displayColor.copy(alpha = glowAlpha),
                             1.0f to Color.Transparent,
                             center = finger.position,
-                            radius = currentGlowRadius
+                            radius = currentGlowRadius * (if (finger.isHighlighted) pulseScale else 1f)
                         ),
                         center = finger.position,
-                        radius = currentGlowRadius
+                        radius = currentGlowRadius * (if (finger.isHighlighted) pulseScale else 1f)
                     )
 
                     val orbAlpha = if (resultReady && !finger.isRevealed && mode == Mode.PICK_WINNER) 0.2f else 0.8f
@@ -513,10 +586,10 @@ fun FingerFingerApp() {
                             0.2f to innerColor.copy(alpha = orbAlpha * 0.8f),
                             1.0f to displayColor.copy(alpha = orbAlpha),
                             center = finger.position,
-                            radius = currentCoreRadius
+                            radius = currentCoreRadius * (if (finger.isHighlighted) pulseScale else 1f)
                         ),
                         center = finger.position,
-                        radius = currentCoreRadius
+                        radius = currentCoreRadius * (if (finger.isHighlighted) pulseScale else 1f)
                     )
                     
                     if (resultReady && finger.isWinner) {
@@ -734,4 +807,8 @@ fun FingerFingerApp() {
             }
         }
     }
+}
+
+fun lerp(start: Float, stop: Float, fraction: Float): Float {
+    return start + fraction * (stop - start)
 }
