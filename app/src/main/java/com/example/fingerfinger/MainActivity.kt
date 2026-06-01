@@ -111,6 +111,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun FingerFingerApp() {
     val context = LocalContext.current
+    val settingsManager = remember { SettingsManager(context) }
     
     // --- AUDIO SYSTEM ---
     val soundPool = remember {
@@ -145,11 +146,15 @@ fun FingerFingerApp() {
     }
 
     // --- STATE ---
-    var mode by remember { mutableStateOf(Mode.PICK_WINNER) }
-    var groupCount by remember { mutableIntStateOf(2) }
-    var winnerCount by remember { mutableIntStateOf(1) }
-    var animationsEnabled by remember { mutableStateOf(true) }
+    var mode by remember { mutableStateOf(settingsManager.getMode()) }
+    var groupCount by remember { mutableIntStateOf(settingsManager.getGroupCount()) }
+    var animationsEnabled by remember { mutableStateOf(settingsManager.getAnimationsEnabled()) }
     var showMenu by remember { mutableStateOf(false) }
+
+    // Persistence Effects
+    LaunchedEffect(mode) { settingsManager.saveMode(mode) }
+    LaunchedEffect(groupCount) { settingsManager.saveGroupCount(groupCount) }
+    LaunchedEffect(animationsEnabled) { settingsManager.saveAnimationsEnabled(animationsEnabled) }
     
     val fingers = remember { mutableStateMapOf<PointerId, FingerInfo>() }
     val physicalTouchIds = remember { mutableStateListOf<PointerId>() }
@@ -195,8 +200,8 @@ fun FingerFingerApp() {
         label = "resetPulse"
     )
     val breatheTime by infiniteTransition.animateFloat(
-        initialValue = 0f, targetValue = 1000f,
-        animationSpec = infiniteRepeatable(tween(10000, easing = LinearEasing)), label = "breatheTime"
+        initialValue = 0f, targetValue = 2f * PI.toFloat(),
+        animationSpec = infiniteRepeatable(tween(4000, easing = LinearEasing)), label = "breatheTime"
     )
     val winnerPulse by infiniteTransition.animateFloat(
         initialValue = 0f, targetValue = 1f,
@@ -310,8 +315,7 @@ fun FingerFingerApp() {
             
             when (mode) {
                 Mode.PICK_WINNER -> {
-                    val winnerIds = SelectionLogic.pickWinners(ids, winnerCount)
-                    val primaryWinner = winnerIds.last()
+                    val winnerId = SelectionLogic.pickWinner(ids)
                     val highlightSequence = mutableListOf<PointerId>()
                     val spinCount = (ids.size * 3).coerceAtLeast(AppConstants.MIN_SPIN_COUNT)
                     
@@ -321,10 +325,10 @@ fun FingerFingerApp() {
                         while (nextId == lastId && ids.size > 1) nextId = ids.random()
                         highlightSequence.add(nextId)
                     }
-                    if (ids.size > 1 && highlightSequence.last() == primaryWinner) {
-                        highlightSequence[highlightSequence.size - 1] = ids.filter { it != primaryWinner }.random()
+                    if (ids.size > 1 && highlightSequence.last() == winnerId) {
+                        highlightSequence[highlightSequence.size - 1] = ids.filter { it != winnerId }.random()
                     }
-                    highlightSequence.add(primaryWinner)
+                    highlightSequence.add(winnerId)
                     
                     highlightSequence.forEachIndexed { index, randomId ->
                         ids.forEach { id -> fingers[id] = fingers[id]!!.copy(isHighlighted = id == randomId) }
@@ -335,18 +339,16 @@ fun FingerFingerApp() {
                         }
                     }
                     
+                    val winnerColor = fingers[winnerId]!!.color
                     ids.forEach { id ->
                         fingers[id] = fingers[id]!!.copy(
-                            color = if (id in winnerIds) fingers[id]!!.color else Color.DarkGray,
-                            isWinner = id in winnerIds,
+                            color = if (id == winnerId) winnerColor else Color.DarkGray,
+                            isWinner = id == winnerId,
                             isHighlighted = false,
-                            isRevealed = id in winnerIds
+                            isRevealed = id == winnerId
                         )
                     }
-                    winnerIds.forEach { wid ->
-                        triggerExplosion(fingers[wid]!!.position, fingers[wid]!!.color, size = 10f)
-                        if (animationsEnabled) delay(200)
-                    }
+                    triggerExplosion(fingers[winnerId]!!.position, winnerColor, size = 10f)
                     scope.launch { repeat(3) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); delay(100) } }
                     if (animationsEnabled) delay(600)
                 }
@@ -375,8 +377,7 @@ fun FingerFingerApp() {
                     rankAssignments.entries.sortedByDescending { it.value }.forEach { (id, rank) ->
                         fingers[id] = fingers[id]!!.copy(
                             label = rank.toString(), 
-                            isRevealed = true, 
-                            color = Color.hsl(rank * 360f / ids.size, 0.7f, 0.5f)
+                            isRevealed = true
                         )
                         triggerExplosion(fingers[id]!!.position, fingers[id]!!.color, size = 4f)
                         if (animationsEnabled) delay(600)
@@ -520,23 +521,57 @@ fun FingerFingerApp() {
                 }
 
                 val baseR = animatedRadius.toPx()
-                val glowR = baseR + 100.dp.toPx()
+                val glowR = baseR + 300.dp.toPx() // Reach out further for a true atmospheric fade
 
                 fingers.values.forEach { finger ->
                     val color = if (revealInProgress || resultReady) (if (finger.isRevealed || finger.isHighlighted) finger.color else Color.DarkGray) else finger.color
                     val scale = ((entranceScales[finger.id]?.value ?: 1f) * (if (finger.isHighlighted) 1.3f else 1.0f)).coerceAtLeast(0.01f)
-                    val breathe = (sin(breatheTime * 0.02f + finger.breatheOffset) + 1f) / 2f
+                    val breathe = (sin(breatheTime + finger.breatheOffset) + 1f) / 2f
                     val pulse = 1f + (syncPulse.value * 0.4f)
                     val currentScale = scale * (if (finger.isHighlighted) pulse else 1f)
                     
-                    // Glow
-                    val glowAlpha = (if (resultReady) 0.6f else 0.45f) * (0.3f + breathe * 0.7f)
-                    drawCircle(brush = Brush.radialGradient(0.0f to color.copy(alpha = 0f), (baseR / glowR * 0.8f) to color.copy(alpha = 0f), (baseR / glowR) to color.copy(alpha = glowAlpha), 1.0f to Color.Transparent, center = finger.position, radius = glowR * currentScale), center = finger.position, radius = glowR * currentScale)
+                    // --- PHYSICALLY BASED ATMOSPHERIC GLOW ---
+                    // Peak intensity is soft, tail is long
+                    val glowAlpha = (if (resultReady) 0.45f else 0.3f) * (0.2f + breathe * 0.8f)
+                    val edgeStop = baseR / glowR
+                    
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            // Smooth ramp up from inside the core
+                            (edgeStop * 0.4f) to color.copy(alpha = 0f), 
+                            (edgeStop * 0.8f) to color.copy(alpha = glowAlpha * 0.5f), 
+                            edgeStop to color.copy(alpha = glowAlpha),
+                            
+                            // Inverse-Quartic Falloff (Super Smooth)
+                            (edgeStop + (1f - edgeStop) * 0.1f) to color.copy(alpha = glowAlpha * 0.65f),
+                            (edgeStop + (1f - edgeStop) * 0.25f) to color.copy(alpha = glowAlpha * 0.35f),
+                            (edgeStop + (1f - edgeStop) * 0.5f) to color.copy(alpha = glowAlpha * 0.1f),
+                            (edgeStop + (1f - edgeStop) * 0.8f) to color.copy(alpha = glowAlpha * 0.02f),
+                            1.0f to Color.Transparent,
+                            center = finger.position,
+                            radius = glowR * currentScale
+                        ),
+                        center = finger.position,
+                        radius = glowR * currentScale,
+                        blendMode = androidx.compose.ui.graphics.BlendMode.Plus
+                    )
 
-                    // Core
-                    val coreAlpha = if (resultReady && !finger.isRevealed && mode == Mode.PICK_WINNER) 0.2f else 0.8f
-                    val inner = Color.White.copy(alpha = coreAlpha)
-                    drawCircle(brush = Brush.radialGradient(0.0f to inner, 0.2f to inner.copy(alpha = coreAlpha * 0.8f), 1.0f to color.copy(alpha = coreAlpha), center = finger.position, radius = baseR * currentScale), center = finger.position, radius = baseR * currentScale)
+                    // --- ENERGY CORE (with integrated breathing) ---
+                    val baseCoreAlpha = if (resultReady && !finger.isRevealed && mode == Mode.PICK_WINNER) 0.2f else 0.8f
+                    val animatedCoreAlpha = baseCoreAlpha * (0.9f + breathe * 0.1f)
+                    val inner = Color.White.copy(alpha = animatedCoreAlpha)
+                    
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.0f to inner, 
+                            0.3f to inner.copy(alpha = animatedCoreAlpha * 0.7f), 
+                            1.0f to color.copy(alpha = animatedCoreAlpha), 
+                            center = finger.position, 
+                            radius = baseR * currentScale
+                        ),
+                        center = finger.position, 
+                        radius = baseR * currentScale
+                    )
                     
                     // Winner Sweep
                     if (resultReady && finger.isWinner) {
@@ -635,11 +670,6 @@ fun FingerFingerApp() {
                             Spacer(Modifier.width(16.dp))
                             Text(m.label, color = if (selected) Color.White else Color.Gray, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
                         }
-                    }
-                    if (mode == Mode.PICK_WINNER) {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp), color = Color.Gray.copy(alpha = 0.5f))
-                        Text("Number of Winners: $winnerCount", color = Color.White)
-                        Slider(value = winnerCount.toFloat(), onValueChange = { if (it.toInt() != winnerCount) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); winnerCount = it.toInt() }, valueRange = 1f..5f, steps = 3)
                     }
                     if (mode == Mode.GROUPS) {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp), color = Color.Gray.copy(alpha = 0.5f))
