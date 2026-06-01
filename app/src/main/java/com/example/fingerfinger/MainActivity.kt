@@ -1,5 +1,7 @@
 package com.example.fingerfinger
 
+import android.media.AudioAttributes
+import android.media.SoundPool
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -30,6 +32,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
@@ -107,9 +110,45 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FingerFingerApp() {
+    val context = LocalContext.current
+    
+    // --- AUDIO SYSTEM ---
+    val soundPool = remember {
+        SoundPool.Builder()
+            .setMaxStreams(5)
+            .setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_GAME)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build())
+            .build()
+    }
+
+    // Sound IDs (Placeholders for res/raw/ filenames)
+    // To use real sounds, add tick.wav, reveal.wav, etc. to res/raw
+    val soundIds = remember { mutableMapOf<String, Int>() }
+    LaunchedEffect(Unit) {
+        val tickId = context.resources.getIdentifier("tick", "raw", context.packageName)
+        val revealId = context.resources.getIdentifier("reveal", "raw", context.packageName)
+        val touchId = context.resources.getIdentifier("touch", "raw", context.packageName)
+        
+        if (tickId != 0) soundIds["tick"] = soundPool.load(context, tickId, 1)
+        if (revealId != 0) soundIds["reveal"] = soundPool.load(context, revealId, 1)
+        if (touchId != 0) soundIds["touch"] = soundPool.load(context, touchId, 1)
+    }
+    
+    DisposableEffect(Unit) { onDispose { soundPool.release() } }
+
+    fun playSound(name: String, volume: Float = 0.5f) {
+        soundIds[name]?.let { id ->
+            soundPool.play(id, volume, volume, 1, 0, 1f)
+        }
+    }
+
     // --- STATE ---
     var mode by remember { mutableStateOf(Mode.PICK_WINNER) }
     var groupCount by remember { mutableIntStateOf(2) }
+    var winnerCount by remember { mutableIntStateOf(1) }
+    var animationsEnabled by remember { mutableStateOf(true) }
     var showMenu by remember { mutableStateOf(false) }
     
     val fingers = remember { mutableStateMapOf<PointerId, FingerInfo>() }
@@ -135,7 +174,7 @@ fun FingerFingerApp() {
     }
     val animatedRadius by animateDpAsState(
         targetValue = targetRadius,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessLow),
+        animationSpec = if (animationsEnabled) spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessLow) else snap(),
         label = "radius"
     )
 
@@ -177,9 +216,16 @@ fun FingerFingerApp() {
     // --- HELPER FUNCTIONS ---
     fun triggerSyncPulse(type: HapticFeedbackType = HapticFeedbackType.LongPress) {
         haptic.performHapticFeedback(type)
-        scope.launch {
-            syncPulse.snapTo(1f)
-            syncPulse.animateTo(0f, animationSpec = tween(400))
+        if (type == HapticFeedbackType.TextHandleMove) {
+            playSound("tick", volume = 0.3f)
+        } else {
+            playSound("tick", volume = 0.6f)
+        }
+        if (animationsEnabled) {
+            scope.launch {
+                syncPulse.snapTo(1f)
+                syncPulse.animateTo(0f, animationSpec = tween(400))
+            }
         }
     }
 
@@ -214,6 +260,8 @@ fun FingerFingerApp() {
     fun triggerExplosion(pos: Offset, color: Color, size: Float = 6f) {
         explosionPos = pos
         explosionColor = color
+        playSound("reveal", volume = 0.8f)
+        if (!animationsEnabled) return // Skip visual explosion if disabled
         scope.launch {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             launch {
@@ -262,7 +310,8 @@ fun FingerFingerApp() {
             
             when (mode) {
                 Mode.PICK_WINNER -> {
-                    val winnerId = SelectionLogic.pickWinner(ids)
+                    val winnerIds = SelectionLogic.pickWinners(ids, winnerCount)
+                    val primaryWinner = winnerIds.last()
                     val highlightSequence = mutableListOf<PointerId>()
                     val spinCount = (ids.size * 3).coerceAtLeast(AppConstants.MIN_SPIN_COUNT)
                     
@@ -272,30 +321,34 @@ fun FingerFingerApp() {
                         while (nextId == lastId && ids.size > 1) nextId = ids.random()
                         highlightSequence.add(nextId)
                     }
-                    if (ids.size > 1 && highlightSequence.last() == winnerId) {
-                        highlightSequence[highlightSequence.size - 1] = ids.filter { it != winnerId }.random()
+                    if (ids.size > 1 && highlightSequence.last() == primaryWinner) {
+                        highlightSequence[highlightSequence.size - 1] = ids.filter { it != primaryWinner }.random()
                     }
-                    highlightSequence.add(winnerId)
+                    highlightSequence.add(primaryWinner)
                     
                     highlightSequence.forEachIndexed { index, randomId ->
                         ids.forEach { id -> fingers[id] = fingers[id]!!.copy(isHighlighted = id == randomId) }
                         triggerSyncPulse(HapticFeedbackType.TextHandleMove)
-                        val progress = index.toFloat() / (highlightSequence.size - 1)
-                        delay(60L + (progress * progress * progress * 800L).toLong())
+                        if (animationsEnabled) {
+                            val progress = index.toFloat() / (highlightSequence.size - 1)
+                            delay(60L + (progress * progress * progress * 800L).toLong())
+                        }
                     }
                     
-                    val winnerColor = fingers[winnerId]!!.color
                     ids.forEach { id ->
                         fingers[id] = fingers[id]!!.copy(
-                            color = if (id == winnerId) winnerColor else Color.DarkGray,
-                            isWinner = id == winnerId,
+                            color = if (id in winnerIds) fingers[id]!!.color else Color.DarkGray,
+                            isWinner = id in winnerIds,
                             isHighlighted = false,
-                            isRevealed = id == winnerId
+                            isRevealed = id in winnerIds
                         )
                     }
-                    triggerExplosion(fingers[winnerId]!!.position, winnerColor, size = 10f)
+                    winnerIds.forEach { wid ->
+                        triggerExplosion(fingers[wid]!!.position, fingers[wid]!!.color, size = 10f)
+                        if (animationsEnabled) delay(200)
+                    }
                     scope.launch { repeat(3) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); delay(100) } }
-                    delay(800)
+                    if (animationsEnabled) delay(600)
                 }
                 Mode.GROUPS -> {
                     val groupAssignments = SelectionLogic.assignGroups(ids, groupCount)
@@ -312,10 +365,10 @@ fun FingerFingerApp() {
                             val avgX = groupFingers.map { it.position.x }.average().toFloat()
                             val avgY = groupFingers.map { it.position.y }.average().toFloat()
                             triggerExplosion(Offset(avgX, avgY), AppConstants.VibrantColors[(g - 1) % AppConstants.VibrantColors.size], size = 8f)
-                            delay(600)
+                            if (animationsEnabled) delay(600)
                         }
                     }
-                    delay(400)
+                    if (animationsEnabled) delay(400)
                 }
                 Mode.RANK -> {
                     val rankAssignments = SelectionLogic.assignRanks(ids)
@@ -326,7 +379,7 @@ fun FingerFingerApp() {
                             color = Color.hsl(rank * 360f / ids.size, 0.7f, 0.5f)
                         )
                         triggerExplosion(fingers[id]!!.position, fingers[id]!!.color, size = 4f)
-                        delay(600)
+                        if (animationsEnabled) delay(600)
                     }
                 }
                 Mode.PAIRS -> {
@@ -344,7 +397,7 @@ fun FingerFingerApp() {
                         fingers[id2] = fingers[id2]!!.copy(isRevealed = true)
                         val midPoint = Offset((fingers[id1]!!.position.x + fingers[id2]!!.position.x) / 2f, (fingers[id1]!!.position.y + fingers[id2]!!.position.y) / 2f)
                         triggerExplosion(midPoint, fingers[id1]!!.color, size = 7f)
-                        delay(600)
+                        if (animationsEnabled) delay(600)
                     }
                     if (loneId != null) {
                         fingers[loneId] = fingers[loneId]!!.copy(isRevealed = true)
@@ -382,7 +435,10 @@ fun FingerFingerApp() {
                                 if (change.pressed) {
                                     if (change.id !in physicalTouchIds) {
                                         physicalTouchIds.add(change.id)
-                                        if (!resultReady && !revealInProgress) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        if (!resultReady && !revealInProgress) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            playSound("touch", volume = 0.4f)
+                                        }
                                     }
                                 } else {
                                     physicalTouchIds.remove(change.id)
@@ -398,9 +454,11 @@ fun FingerFingerApp() {
                                             val usedColors = fingers.values.map { it.color }
                                             val color = AppConstants.VibrantColors.firstOrNull { it !in usedColors } ?: AppConstants.VibrantColors.random()
                                             fingers[change.id] = FingerInfo(change.id, change.position, color)
-                                            val anim = Animatable(0f)
+                                            val anim = Animatable(if (animationsEnabled) 0f else 1f)
                                             entranceScales[change.id] = anim
-                                            scope.launch { anim.animateTo(1f, spring(dampingRatio = Spring.DampingRatioLowBouncy)) }
+                                            if (animationsEnabled) {
+                                                scope.launch { anim.animateTo(1f, spring(dampingRatio = Spring.DampingRatioLowBouncy)) }
+                                            }
                                         } else {
                                             fingers[change.id] = fingers[change.id]!!.copy(position = change.position)
                                         }
@@ -541,9 +599,35 @@ fun FingerFingerApp() {
         }
 
         if (showMenu) {
-            ModalBottomSheet(onDismissRequest = { showMenu = false }, containerColor = Color(0xFF1A1A1A), dragHandle = { BottomSheetDefaults.DragHandle() }) {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { showMenu = false },
+                sheetState = sheetState,
+                containerColor = Color(0xFF1A1A1A),
+                dragHandle = { BottomSheetDefaults.DragHandle() }
+            ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(bottom = 64.dp, start = 24.dp, end = 24.dp)) {
-                    Text("Select Mode", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(bottom = 16.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Select Mode", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White)
+                        Column(horizontalAlignment = Alignment.End) {
+                            Switch(
+                                checked = animationsEnabled,
+                                onCheckedChange = { animationsEnabled = it },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = AppConstants.CyanAccent,
+                                    uncheckedThumbColor = Color.LightGray,
+                                    uncheckedTrackColor = Color.DarkGray
+                                )
+                            )
+                            Text("Animated Reveals", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                        }
+                    }
+                    
                     Mode.entries.forEach { m ->
                         val selected = mode == m
                         Row(modifier = Modifier.fillMaxWidth().clickable { mode = m; if (m != Mode.GROUPS) showMenu = false }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -551,6 +635,11 @@ fun FingerFingerApp() {
                             Spacer(Modifier.width(16.dp))
                             Text(m.label, color = if (selected) Color.White else Color.Gray, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
                         }
+                    }
+                    if (mode == Mode.PICK_WINNER) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp), color = Color.Gray.copy(alpha = 0.5f))
+                        Text("Number of Winners: $winnerCount", color = Color.White)
+                        Slider(value = winnerCount.toFloat(), onValueChange = { if (it.toInt() != winnerCount) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); winnerCount = it.toInt() }, valueRange = 1f..5f, steps = 3)
                     }
                     if (mode == Mode.GROUPS) {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp), color = Color.Gray.copy(alpha = 0.5f))

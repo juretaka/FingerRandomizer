@@ -8,8 +8,9 @@ import androidx.compose.ui.input.pointer.PointerId
  */
 object SelectionLogic {
 
-    fun pickWinner(ids: List<PointerId>): PointerId {
-        return ids.random()
+    fun pickWinners(ids: List<PointerId>, count: Int): List<PointerId> {
+        val winnerCount = count.coerceIn(1, ids.size)
+        return ids.shuffled().take(winnerCount)
     }
 
     fun assignGroups(ids: List<PointerId>, groupCount: Int): Map<PointerId, Int> {
