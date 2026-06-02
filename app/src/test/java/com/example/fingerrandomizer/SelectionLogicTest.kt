@@ -1,4 +1,4 @@
-package com.example.fingerfinger
+package com.example.fingerrandomizer
 
 import androidx.compose.ui.input.pointer.PointerId
 import org.junit.Assert.*

@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.example.fingerfinger"
+    namespace = "com.example.fingerrandomizer"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.example.fingerfinger"
+        applicationId = "com.example.fingerrandomizer"
         minSdk = 33
         targetSdk = 36
         versionCode = 1

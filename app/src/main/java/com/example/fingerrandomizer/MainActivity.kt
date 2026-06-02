@@ -1,4 +1,4 @@
-package com.example.fingerfinger
+package com.example.fingerrandomizer
 
 import android.media.AudioAttributes
 import android.media.SoundPool

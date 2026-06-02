@@ -1,4 +1,4 @@
-package com.example.fingerfinger
+package com.example.fingerrandomizer
 
 import android.content.Context
 import android.content.SharedPreferences

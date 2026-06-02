@@ -22,5 +22,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "FingerFinger"
+rootProject.name = "Finger Randomizer"
 include(":app")
