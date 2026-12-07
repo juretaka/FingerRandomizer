@@ -1,12 +1,16 @@
 package com.example.fingerrandomizer
 
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import kotlin.random.Random
+
 import android.media.AudioAttributes
 import android.media.SoundPool
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -44,7 +48,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.*
@@ -79,7 +82,7 @@ data class FingerInfo(
     val isHighlighted: Boolean = false,
     val group: Int = -1,
     val pairedWith: PointerId? = null,
-    val breatheOffset: Float = kotlin.random.Random.nextFloat() * 2f * PI.toFloat()
+    val breatheOffset: Float = Random.nextFloat() * 2f * PI.toFloat()
 )
 
 class MainActivity : ComponentActivity() {
@@ -272,7 +275,7 @@ fun FingerFingerApp() {
             launch {
                 repeat(4) {
                     val intensity = 15f
-                    shakeOffset.snapTo(Offset((kotlin.random.Random.nextFloat() - 0.5f) * intensity, (kotlin.random.Random.nextFloat() - 0.5f) * intensity))
+                    shakeOffset.snapTo(Offset((Random.nextFloat() - 0.5f) * intensity, (Random.nextFloat() - 0.5f) * intensity))
                     delay(30)
                 }
                 shakeOffset.animateTo(Offset.Zero)
@@ -553,7 +556,7 @@ fun FingerFingerApp() {
                         ),
                         center = finger.position,
                         radius = glowR * currentScale,
-                        blendMode = androidx.compose.ui.graphics.BlendMode.Plus
+                        blendMode = BlendMode.Plus
                     )
 
                     // --- ENERGY CORE (with integrated breathing) ---
@@ -581,11 +584,11 @@ fun FingerFingerApp() {
 
                     // Links
                     if ((resultReady || revealInProgress) && finger.isRevealed) {
-                        val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(40f, 20f), lineFlowPhase)
+                        val dash = PathEffect.dashPathEffect(floatArrayOf(40f, 20f), lineFlowPhase)
                         if (mode == Mode.PAIRS && finger.pairedWith != null) {
-                            fingers[finger.pairedWith]?.let { if (it.isRevealed) drawLine(color = finger.color.copy(alpha = 0.35f), start = finger.position, end = it.position, strokeWidth = 2.dp.toPx(), pathEffect = dash, cap = androidx.compose.ui.graphics.StrokeCap.Round) }
+                            fingers[finger.pairedWith]?.let { if (it.isRevealed) drawLine(color = finger.color.copy(alpha = 0.35f), start = finger.position, end = it.position, strokeWidth = 2.dp.toPx(), pathEffect = dash, cap = StrokeCap.Round) }
                         } else if (mode == Mode.GROUPS && finger.group != -1) {
-                            fingers.values.forEach { if (it.id != finger.id && it.group == finger.group && it.isRevealed) drawLine(color = finger.color.copy(alpha = 0.2f), start = finger.position, end = it.position, strokeWidth = 1.5.dp.toPx(), pathEffect = dash, cap = androidx.compose.ui.graphics.StrokeCap.Round) }
+                            fingers.values.forEach { if (it.id != finger.id && it.group == finger.group && it.isRevealed) drawLine(color = finger.color.copy(alpha = 0.2f), start = finger.position, end = it.position, strokeWidth = 1.5.dp.toPx(), pathEffect = dash, cap = StrokeCap.Round) }
                         }
                     }
                 }
