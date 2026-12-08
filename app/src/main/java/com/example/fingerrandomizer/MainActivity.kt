@@ -63,6 +63,16 @@ object AppConstants {
     const val RESET_ANIMATION_MS = 1500
     const val COUNTDOWN_START = 3
     const val MIN_SPIN_COUNT = 18
+    const val TYPICAL_MAX_FINGERS = 10
+
+    fun colorForIndex(index: Int): Color {
+        return if (index < VibrantColors.size) {
+            VibrantColors[index]
+        } else {
+            val hue = ((index - VibrantColors.size) * 137.508f + 25f) % 360f
+            Color.hsv(hue, 0.9f, 1.0f)
+        }
+    }
 }
 
 enum class Mode(val label: String, val icon: ImageVector) {
@@ -166,6 +176,9 @@ fun FingerFingerApp() {
     var resultReady by remember { mutableStateOf(false) }
     var revealInProgress by remember { mutableStateOf(false) }
     var countdown by remember { mutableIntStateOf(0) }
+    var waitForAllLifted by remember { mutableStateOf(false) }
+    var touchAlertMessage by remember { mutableStateOf<String?>(null) }
+    var settledFingerCount by remember { mutableIntStateOf(0) }
 
     // Undo State
     val lastFingers = remember { mutableStateMapOf<PointerId, FingerInfo>() }
@@ -243,9 +256,10 @@ fun FingerFingerApp() {
             fingers.forEach { (id, info) -> lastFingers[id] = info }
             canUndo = true
         }
+        waitForAllLifted = physicalTouchIds.isNotEmpty()
         fingers.clear()
-        physicalTouchIds.clear()
         entranceScales.clear()
+        settledFingerCount = 0
         resultReady = false
         revealInProgress = false
         countdown = 0
@@ -291,11 +305,31 @@ fun FingerFingerApp() {
         }
     }
 
+    // Auto-dismiss transient hardware/palm-rejection alert
+    LaunchedEffect(touchAlertMessage) {
+        if (touchAlertMessage != null) {
+            delay(3000)
+            touchAlertMessage = null
+        }
+    }
+
+    // Debounce brief multi-touch digitizer flickers when 2+ fingers are on screen
+    LaunchedEffect(fingers.size, resultReady, revealInProgress) {
+        if (resultReady || revealInProgress) return@LaunchedEffect
+        val currentSize = fingers.size
+        if (currentSize <= 1) {
+            settledFingerCount = currentSize
+        } else {
+            delay(120)
+            settledFingerCount = fingers.size
+        }
+    }
+
     // --- SELECTION LOGIC ---
-    LaunchedEffect(fingers.size, resultReady) {
+    LaunchedEffect(settledFingerCount, resultReady) {
         if (resultReady || revealInProgress) return@LaunchedEffect
         
-        if (fingers.size > 1) {
+        if (settledFingerCount > 1 && fingers.size > 1) {
             countdown = AppConstants.COUNTDOWN_START
             while (countdown > 0) {
                 val remainingDelay = when (countdown) {
@@ -311,10 +345,16 @@ fun FingerFingerApp() {
                     return@LaunchedEffect
                 }
             }
+
+            val ids = fingers.keys.toList()
+            if (ids.size <= 1) {
+                countdown = 0
+                return@LaunchedEffect
+            }
             
             revealInProgress = true
             canUndo = false // New game has officially started, invalidate previous undo
-            val ids = fingers.keys.toList()
+            val revealStepDelayMs = if (ids.size > 6) (600L * 6 / ids.size).coerceAtLeast(220L) else 600L
             
             when (mode) {
                 Mode.PICK_WINNER -> {
@@ -359,7 +399,7 @@ fun FingerFingerApp() {
                     val groupAssignments = SelectionLogic.assignGroups(ids, groupCount)
                     groupAssignments.forEach { (id, group) ->
                         fingers[id] = fingers[id]!!.copy(
-                            color = AppConstants.VibrantColors[(group - 1) % AppConstants.VibrantColors.size],
+                            color = AppConstants.colorForIndex(group - 1),
                             label = group.toString(), group = group
                         )
                     }
@@ -369,8 +409,8 @@ fun FingerFingerApp() {
                             groupFingers.forEach { f -> fingers[f.id] = fingers[f.id]!!.copy(isRevealed = true) }
                             val avgX = groupFingers.map { it.position.x }.average().toFloat()
                             val avgY = groupFingers.map { it.position.y }.average().toFloat()
-                            triggerExplosion(Offset(avgX, avgY), AppConstants.VibrantColors[(g - 1) % AppConstants.VibrantColors.size], size = 8f)
-                            if (animationsEnabled) delay(600)
+                            triggerExplosion(Offset(avgX, avgY), AppConstants.colorForIndex(g - 1), size = 8f)
+                            if (animationsEnabled) delay(revealStepDelayMs)
                         }
                     }
                     if (animationsEnabled) delay(400)
@@ -383,14 +423,14 @@ fun FingerFingerApp() {
                             isRevealed = true
                         )
                         triggerExplosion(fingers[id]!!.position, fingers[id]!!.color, size = 4f)
-                        if (animationsEnabled) delay(600)
+                        if (animationsEnabled) delay(revealStepDelayMs)
                     }
                 }
                 Mode.PAIRS -> {
                     val (pairedIds, loneId) = SelectionLogic.assignPairs(ids)
 
                     pairedIds.forEachIndexed { index, (id1, id2) ->
-                        val pairColor = AppConstants.VibrantColors[index % AppConstants.VibrantColors.size]
+                        val pairColor = AppConstants.colorForIndex(index)
                         fingers[id1] = fingers[id1]!!.copy(pairedWith = id2, color = pairColor)
                         fingers[id2] = fingers[id2]!!.copy(pairedWith = id1, color = pairColor)
                     }
@@ -401,7 +441,7 @@ fun FingerFingerApp() {
                         fingers[id2] = fingers[id2]!!.copy(isRevealed = true)
                         val midPoint = Offset((fingers[id1]!!.position.x + fingers[id2]!!.position.x) / 2f, (fingers[id1]!!.position.y + fingers[id2]!!.position.y) / 2f)
                         triggerExplosion(midPoint, fingers[id1]!!.color, size = 7f)
-                        if (animationsEnabled) delay(600)
+                        if (animationsEnabled) delay(revealStepDelayMs)
                     }
                     if (loneId != null) {
                         fingers[loneId] = fingers[loneId]!!.copy(isRevealed = true)
@@ -422,7 +462,6 @@ fun FingerFingerApp() {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .then(if (resultReady) Modifier.clickable { resetApp() } else Modifier)
             .offset { IntOffset(shakeOffset.value.x.roundToInt(), shakeOffset.value.y.roundToInt()) }
     ) {
         val density = LocalDensity.current
@@ -435,11 +474,20 @@ fun FingerFingerApp() {
                     awaitPointerEventScope {
                         while (true) {
                             val event = awaitPointerEvent()
+                            val activePressedIds = event.changes.asSequence()
+                                .filter { it.pressed }
+                                .map { it.id }
+                                .toSet()
+                            val releasedSimultaneously = event.changes.count { it.previousPressed && !it.pressed }
+                            if (activePressedIds.isEmpty() && releasedSimultaneously >= 3 && !resultReady && !revealInProgress && !waitForAllLifted) {
+                                touchAlertMessage = "Touch limit or palm rejection hit — lift fingers & try again"
+                            }
+
                             event.changes.forEach { change ->
                                 if (change.pressed) {
                                     if (change.id !in physicalTouchIds) {
                                         physicalTouchIds.add(change.id)
-                                        if (!resultReady && !revealInProgress) {
+                                        if (!resultReady && !revealInProgress && !waitForAllLifted) {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             playSound("touch", volume = 0.4f)
                                         }
@@ -448,15 +496,38 @@ fun FingerFingerApp() {
                                     physicalTouchIds.remove(change.id)
                                 }
                             }
+                            physicalTouchIds.removeAll { it !in activePressedIds }
+
+                            if (waitForAllLifted) {
+                                if (activePressedIds.isEmpty()) {
+                                    waitForAllLifted = false
+                                }
+                                continue
+                            }
 
                             if (resultReady) {
-                                if (event.changes.any { it.pressed && !it.previousPressed }) resetApp()
+                                if (event.changes.any { it.pressed && !it.previousPressed }) {
+                                    resetApp()
+                                }
                             } else if (!revealInProgress) {
+                                // Remove any stale/dropped pointer IDs so ghost fingers can never stick
+                                val staleIds = fingers.keys.filter { it !in activePressedIds }
+                                staleIds.forEach { id ->
+                                    fingers.remove(id)
+                                    entranceScales.remove(id)
+                                }
+
                                 event.changes.forEach { change ->
                                     if (change.pressed) {
+                                        if (touchAlertMessage != null) touchAlertMessage = null
                                         if (!fingers.containsKey(change.id)) {
-                                            val usedColors = fingers.values.map { it.color }
-                                            val color = AppConstants.VibrantColors.firstOrNull { it !in usedColors } ?: AppConstants.VibrantColors.random()
+                                            val usedColors = fingers.values.map { it.color }.toSet()
+                                            var colorIdx = 0
+                                            var color = AppConstants.colorForIndex(colorIdx)
+                                            while (color in usedColors) {
+                                                colorIdx++
+                                                color = AppConstants.colorForIndex(colorIdx)
+                                            }
                                             fingers[change.id] = FingerInfo(change.id, change.position, color)
                                             val anim = Animatable(if (animationsEnabled) 0f else 1f)
                                             entranceScales[change.id] = anim
@@ -524,7 +595,9 @@ fun FingerFingerApp() {
                 }
 
                 val baseR = animatedRadius.toPx()
-                val glowR = baseR + 300.dp.toPx() // Reach out further for a true atmospheric fade
+                val extraGlowDp = (300f / (1f + (fingers.size - 4).coerceAtLeast(0) * 0.22f)).coerceAtLeast(90f).dp
+                val glowR = baseR + extraGlowDp.toPx() // Scale down overlap as finger count grows
+                val glowDensityAttenuation = (1f / sqrt((fingers.size / 4f).coerceAtLeast(1f))).coerceIn(0.42f, 1f)
 
                 fingers.values.forEach { finger ->
                     val color = if (revealInProgress || resultReady) (if (finger.isRevealed || finger.isHighlighted) finger.color else Color.DarkGray) else finger.color
@@ -535,7 +608,7 @@ fun FingerFingerApp() {
                     
                     // --- PHYSICALLY BASED ATMOSPHERIC GLOW ---
                     // Peak intensity is soft, tail is long
-                    val glowAlpha = (if (resultReady) 0.45f else 0.3f) * (0.2f + breathe * 0.8f)
+                    val glowAlpha = (if (resultReady) 0.45f else 0.3f) * (0.2f + breathe * 0.8f) * glowDensityAttenuation
                     val edgeStop = baseR / glowR
                     
                     drawCircle(
@@ -612,6 +685,40 @@ fun FingerFingerApp() {
         }
 
         // Overlays
+        val activeAlert = when {
+            fingers.size > AppConstants.TYPICAL_MAX_FINGERS && !resultReady ->
+                "${fingers.size} fingers — >10 may glitch on most screens"
+            fingers.size == AppConstants.TYPICAL_MAX_FINGERS && !resultReady && !revealInProgress ->
+                "10 fingers (max for most touchscreens)"
+            else -> touchAlertMessage
+        }
+        if (activeAlert != null) {
+            val isWarning = fingers.size > AppConstants.TYPICAL_MAX_FINGERS || touchAlertMessage != null
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 116.dp, start = 24.dp, end = 24.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xCC1E1E1E))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = if (isWarning) Icons.Default.Warning else Icons.Default.Info,
+                    contentDescription = null,
+                    tint = if (isWarning) Color(0xFFFFB300) else AppConstants.CyanAccent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = activeAlert,
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+
         if (countdown > 0 && !resultReady && !revealInProgress) {
             val countScale by animateFloatAsState(targetValue = 1.2f, animationSpec = infiniteRepeatable(tween(500), repeatMode = RepeatMode.Reverse), label = "countPop")
             Text(text = countdown.toString(), color = Color.White, style = TextStyle(fontSize = 120.sp, fontWeight = FontWeight.Black, shadow = Shadow(color = AppConstants.CyanAccent, blurRadius = 20f)), modifier = Modifier.align(Alignment.Center).scale(countScale))

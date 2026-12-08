@@ -52,4 +52,22 @@ class SelectionLogicTest {
         assertNotNull(lone)
         assertTrue(ids.contains(lone))
     }
+
+    @Test
+    fun `all selection modes work cleanly with more than 10 fingers`() {
+        val manyIds = (1..15).map { PointerId(it.toLong()) }
+
+        assertTrue(manyIds.contains(SelectionLogic.pickWinner(manyIds)))
+
+        val groups = SelectionLogic.assignGroups(manyIds, groupCount = 4)
+        assertEquals(15, groups.size)
+        assertTrue(groups.values.all { it in 1..4 })
+
+        val ranks = SelectionLogic.assignRanks(manyIds)
+        assertEquals((1..15).toSet(), ranks.values.toSet())
+
+        val (pairs, lone) = SelectionLogic.assignPairs(manyIds)
+        assertEquals(7, pairs.size)
+        assertNotNull(lone)
+    }
 }
